@@ -1,9 +1,11 @@
 """The only door to the outside world: model calls and preview renders for one prompt.
 
-Error policy, matching what replay can reproduce:
-- infrastructure failures (`APIConnectionError`, `APITimeoutError`, `RenderUnavailable`)
-  propagate, so the runner leaves the prompt pending and retries it later;
-- provider rejections (`APIStatusError`, non-completed responses) are recorded outcomes
+Error policy, matching what replay can reproduce (docs 02 §4, 07 §2):
+- infrastructure failures (`APIConnectionError`, `APITimeoutError`, `RenderUnavailable`, and a
+  `WitnessError` not from the provider, `ReplayMismatch` included) propagate, so the runner
+  leaves the prompt pending and retries it later;
+- provider rejections (`APIStatusError`, an `APIError` from an error event or a stream that ends
+  without completing, a provider `WitnessError`, non-completed responses) are recorded outcomes
   and become `CallFailed`, which only discards the candidate that made the call.
 """
 
@@ -15,12 +17,20 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, cast
 
-from openai import APIConnectionError, APIStatusError
+from openai import APIConnectionError, APIError
 from openai.types.responses import Response, ResponseInputParam
 from renderer_client import RenderOptions
 
 from .budget import Ledger, Reservation, credits
 from .config import Config, Role
+
+try:
+    from witness_client import WitnessError
+except ImportError:  # local runs without the runtime-supplied client, where nothing raises it
+
+    class WitnessError(RuntimeError):  # type: ignore[no-redef]
+        source = "client"
+
 
 if TYPE_CHECKING:
     from witness_client import AsyncWitnessClient
@@ -91,9 +101,12 @@ class Session:
             result: Response = await self.witness.responses.create(request_id=request_id, **params)
         except APIConnectionError:
             raise
-        except APIStatusError as error:
+        except (WitnessError, APIError) as error:
+            if isinstance(error, WitnessError) and error.source != "provider":
+                raise
             self._settle(reservation, worst, worst)
-            raise CallFailed(f"call {request_id}: provider status {error.status_code}") from error
+            status = getattr(error, "status_code", None)
+            raise CallFailed(f"call {request_id}: provider error {status or type(error).__name__}") from error
         usage = result.usage
         actual = worst if usage is None else credits(role.model, usage.input_tokens, usage.output_tokens)
         self._settle(reservation, worst, actual)

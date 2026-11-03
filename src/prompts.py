@@ -45,6 +45,31 @@ GENERATOR = (
 
 DRAFT = "Reference photo attached. Write the complete Three.js module for this object."
 
+# The round-0 leader's round-1 plan step (d872de, reports/round1-competitor-analysis.md §3.1), used when
+# Config.planner is set: notes before every draft request, their checklist after every refinement request.
+PLAN_SYSTEM = (
+    "You study one reference photo of an object before it is rebuilt as a procedural 3D model. Reply with short "
+    "plain-text notes. No code."
+)
+
+PLAN_USER = """Reference photo attached. Write notes for rebuilding this object, under 2,000 characters, in this order:
+Object: what the object is.
+View: which side of the object faces the camera, and the camera elevation in degrees.
+Proportions: overall width:height:depth.
+Parts: each distinct part with its count, shape and hex colour.
+Text: visible text or markings, or none.
+Checklist: then 5-7 lines starting with "- ", each one feature a judge comparing a render with this photo would verify."""
+
+PLAN_NOTES = """Notes from a first look at the photo; the photo wins where they disagree:
+{notes}
+
+"""
+
+CHECK_REFINE = """
+
+Checklist from a first look at the photo (the photo wins where they disagree); make sure each item matches:
+{checklist}"""
+
 REFINE = """Below the target are two sheets of renders of your current module. Compare them with the target and list to yourself the largest visible differences: shape and proportions, pose or orientation, colors and materials, missing or wrong parts, and sides, back or top that look missing or paper-thin. Then fix them and keep what already matches. Ignore differences caused only by the renders' background, lighting or automatic centering and scaling.
 Return the complete improved module (only JavaScript), not a patch.
 
@@ -52,6 +77,61 @@ Current module:
 ```js
 {source}
 ```"""
+
+# The round-1 winner's refine turn (30b435, team-58f04c's "f1" refine; reports/round1-competitor-analysis.md §3.2): a
+# written discrepancy list, then the complete module, from the four front views as separate images. Used when
+# Config.refine_style is "step".
+REFINE_STEP = (
+    "REFINEMENT STEP {step} of {steps}: a chance to improve your module before it is judged. Below are the reference "
+    "photo, renders of your current module and its code. The renders were made by the judge's own renderer from the "
+    "four front angles the judge compares with the photo first, so every visible difference costs points.\n"
+    "1. Compare the renders with the photo and list the concrete discrepancies, most damaging first: pose and "
+    "orientation (which face points toward the front cameras; lying, standing, leaning or diagonal; tilt and turn), "
+    "overall proportions (width : height : depth) and the sizes and positions of the parts, missing or extra parts "
+    "(count every repeated part: legs, wheels, buttons, windows, slats, petals, spokes), colours and materials (hue, "
+    "saturation, brightness, transparency, metal or gloss), and framing (the object alone fills the frame as in the "
+    "photo: no floor, base, stand or backdrop). Ignore differences caused only by the plain white background and "
+    "neutral light of the renders, and by the fit step that re-centres and rescales the object.\n"
+    "2. Then write the COMPLETE corrected module that fixes these discrepancies, under the same module contract and "
+    "rules. Keep every part that already matches the photo; do not simplify, drop correct detail or start over "
+    "unless the object is fundamentally wrong. If nothing needs fixing, return the module unchanged.\n"
+    "3. The corrected module must pass the same validator: only the allowed THREE members, THREE passed only in "
+    "direct calls of named helpers (never to methods of helper objects), and the limits with a margin: added detail "
+    "must keep the total under about 220,000 vertices, 200 draw calls and 4 MiB of texture data (use 512x512 "
+    "DataTextures: one 1024x1024 RGBA texture alone fills the 4 MiB).\n"
+    "Reply format for this step: first the discrepancy list (plain text, at most 12 short bullets, no code), then "
+    "exactly one ```javascript fenced code block that contains the complete module."
+)
+
+# The round-1 leader's refine turn (795539, Candidate 2; reports/round1-competitor-analysis.md §3.3): only the front
+# sheet, keep what matches and fix only the differences. Used when Config.refine_style or Config.final_style is
+# "front"; FRONT_CHECK goes into the first refinement of the picked module when Config.structure_check is on.
+REFINE_FRONT = """Attached: (1) the reference photo, (2) a 2x2 sheet of renders of your current module on white: exactly the judge's four cameras: top-left from 30 degrees right of front, top-right from 30 degrees left of front, bottom-left from slightly below the front, bottom-right from above the front.
+Compare them with the photo. List to yourself what already matches the photo (keep it unchanged) and the largest visible differences (pose/orientation, shape, proportions, part counts, colors and saturation, labels, missing or wrong parts), then fix only those differences.
+{check}Return the complete improved module (only JavaScript).
+
+Current module:
+```js
+{source}
+```"""
+
+FRONT_CHECK = (
+    "Before changing anything, go over the photo part by part and check the model against it: the overall width : "
+    "height : depth, every part's shape, size and position, and the exact count of every repeated part (legs, "
+    "handles, cushions, petals, rings, spokes, buttons). Name the structure that makes the object recognisable (for "
+    "example X-shaped folding legs, two moulded side handles, thin double rings, plump rolled arms) and make sure the "
+    "model has that structure and not a simpler substitute.\n"
+)
+
+REFERENCE_LABEL = "Reference photo of the object:"
+
+RENDERS_LABEL = (
+    "Renders of your current module by the judge's renderer ({size} x {size} pixels, white background, neutral "
+    "light), in this order: front-left 30 degrees, front-right 30 degrees, front from 15 degrees below, front from "
+    "30 degrees above:"
+)
+
+CODE_LABEL = "Your current module:"
 
 FRONT_SHEET = (
     "Front sheet: the current module from the four views the judge scores, on white, in a 2x2 grid: top-left "
