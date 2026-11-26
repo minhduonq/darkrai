@@ -1,6 +1,6 @@
 {
   "checked_on": "2026-10-19",
-  "usd_per_credit": 0.000001,
+  "usd_per_credit": 1e-06,
   "credits_per_prompt": 5000000,
   "calls_per_prompt": 60,
   "long_context_above_input_tokens": 272000,
@@ -31,9 +31,9 @@
       "source": "https://developers.openai.com/api/docs/models/gpt-6-sol"
     },
     "gpt-6-luna": {
-      "input_credits_per_token": 0.10,
-      "output_credits_per_token": 0.50,
-      "long_input_credits_per_token": 0.20,
+      "input_credits_per_token": 0.1,
+      "output_credits_per_token": 0.5,
+      "long_input_credits_per_token": 0.2,
       "long_output_credits_per_token": 0.75,
       "source": "https://developers.openai.com/api/docs/models/gpt-6-luna"
     },
@@ -52,11 +52,18 @@
       "source": "https://developers.openai.com/api/docs/models/gpt-5.6-terra"
     },
     "gpt-5.6-luna": {
-      "input_credits_per_token": 0.20,
-      "output_credits_per_token": 1.20,
-      "long_input_credits_per_token": 0.40,
-      "long_output_credits_per_token": 1.80,
+      "input_credits_per_token": 0.2,
+      "output_credits_per_token": 1.2,
+      "long_input_credits_per_token": 0.4,
+      "long_output_credits_per_token": 1.8,
       "source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna"
+    },
+    "gpt-6.1-terra": {
+      "input_credits_per_token": 1,
+      "output_credits_per_token": 5,
+      "long_input_credits_per_token": 2,
+      "long_output_credits_per_token": 7.5,
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
     }
   }
 }
