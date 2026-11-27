@@ -69,4 +69,23 @@ MERGE_PROBE_PLAN = replace(R7B_PLAN, steps=())
 # (5 wins, 1 loss, 4 draws), within run noise.
 READOUT_PLAN = replace(R7B_PLAN, text_readout=True)
 READOUT_PROBE_PLAN = replace(MERGE_PROBE_PLAN, text_readout=True)
-ACTIVE_PLAN = R7B_PLAN
+
+
+def _all_sol(plan: StagePlan) -> StagePlan:
+    """The plan with its drafts at Sol xhigh and its two Astra steps on Sol: the first at xhigh, the second at effort max
+    (cap 64k), each falling back one effort level when it does not fit the budget."""
+    drafts = tuple(replace(draft, effort="xhigh") for draft in plan.drafts)
+    steps, astra = list(plan.steps), [i for i, step in enumerate(plan.steps) if step.rewrites[0][0] == "gpt-6-astra"]
+    assert len(astra) == 2, astra
+    for index, (effort, fallback) in zip(astra, (("xhigh", "high"), ("max", "xhigh")), strict=True):
+        steps[index] = replace(steps[index], rewrites=(("gpt-6.1-sol", effort),), fallback=("gpt-6.1-sol", fallback))
+    return replace(plan, drafts=drafts, steps=tuple(steps))
+
+
+# R7B_PLAN on Sol only (2026-11-26), as most round-7 entries of other teams run it: six Sol xhigh drafts (one entry measured
+# 13 wins, 6 losses, 9 draws on 28 prompts against Sol high drafts), and the two Astra steps on Sol xhigh and Sol max
+# (an Astra step cost about 2.4 times a Sol xhigh one, with no gain seen at the gate). GLM on 20 prompts against R7B_PLAN:
+# +0.30 (10 wins, 4 losses, 6 draws), within run noise but positive on both halves of the set, for 3% more credits.
+# ACTIVE_PLAN since 2026-11-27; smoke baseline outputs/r7-allsol-baseline/smoke_ACTIVE.json.
+ALL_SOL_PLAN = _all_sol(R7B_PLAN)
+ACTIVE_PLAN = ALL_SOL_PLAN
