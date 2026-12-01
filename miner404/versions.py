@@ -53,4 +53,8 @@ def _all_sol(plan: StagePlan, drafts: bool = True) -> StagePlan:
 ALL_SOL_PLAN = _all_sol(LEADER_PLAN)
 # The steps on Sol only but the drafts left at Sol high: to tell the two halves of ALL_SOL_PLAN apart.
 SOL_STEPS_PLAN = _all_sol(LEADER_PLAN, drafts=False)
-ACTIVE_PLAN = ALL_SOL_PLAN
+# ALL_SOL_PLAN with the flat-lying bullet (2026-12-01, user request): the photo-pose text of our earlier code base, which
+# scored +0.67 (9-1-2) against its canonical pose on 12 prompts; the rest of that text is already this base's pose rule.
+# ACTIVE_PLAN; not judged on this base.
+FLAT_EDGE_PLAN = replace(ALL_SOL_PLAN, flat_on_edge=True)
+ACTIVE_PLAN = FLAT_EDGE_PLAN
