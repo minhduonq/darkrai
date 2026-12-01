@@ -1,11 +1,3 @@
-"""Per-prompt call and credit accounting with the round's rate file.
-
-The validator charges every dispatched call: input tokens at the full input weight (cached included) and output
-tokens (reasoning included) at the output weight, switching the whole request to long-context weights above
-272,000 input tokens. Limits: 60 calls and 5,000,000 credits per prompt. Stages ask `allows()` with a worst-case
-estimate before dispatching, so the prompt never exceeds the limits even if every call uses its full output cap.
-"""
-
 from __future__ import annotations
 
 import json
@@ -16,9 +8,9 @@ PRICING = json.loads(Path(__file__).with_name("pricing.json").read_text())
 CREDIT_LIMIT = PRICING["credits_per_prompt"]
 CALL_LIMIT = PRICING["calls_per_prompt"]
 LONG_CONTEXT = PRICING["long_context_above_input_tokens"]
-SAFETY = 0.06  # keep 6% of the credit limit unspent (covers an output above the reserved maximum)
-TOKENS_PER_IMAGE = 3000  # conservative per-image input estimate
-CHARS_PER_TOKEN = 3.0  # conservative (code and JSON tokenize densely)
+SAFETY = 0.06
+TOKENS_PER_IMAGE = 3000
+CHARS_PER_TOKEN = 3.0
 
 
 def call_credits(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -38,8 +30,6 @@ def worst_case(model: str, text_chars: int, images: int, max_output_tokens: int)
 
 
 class Budget:
-    """Thread-safe ledger of one prompt's calls. Reservations make concurrent stages safe."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.calls = 0
@@ -63,7 +53,6 @@ class Budget:
             return True
 
     def settle(self, estimate: float, model: str, usage: object | None) -> None:
-        """Release a reservation and charge the actual usage (or the estimate when usage is unknown)."""
         if usage is not None:
             charged = call_credits(model, getattr(usage, "input_tokens", 0), getattr(usage, "output_tokens", 0))
         else:
