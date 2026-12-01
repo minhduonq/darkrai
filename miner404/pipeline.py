@@ -493,6 +493,7 @@ class StagePlan:
     merge_others: int = 2
     merge_rounds: int = 1
     render_cap: int = 0
+    flat_on_edge: bool = False  # prompts.GENERATE_CHAIN_FLAT: a flat object lying down is stood on a long edge facing +Z
 
 
 @dataclass
@@ -936,6 +937,7 @@ class Pipeline:
 
     def run_stages(self, plan: StagePlan) -> str:
         self.plan = plan
+        self.instructions = prompts.GENERATE_CHAIN_FLAT if plan.flat_on_edge else prompts.GENERATE_CHAIN
         self.renderer.cap = plan.render_cap
         self.wrapper = chain_wrapper(plan.fill)
         self.end_reserve = 2 * worst_case(SOL, 4000, 11, SELECT_MAX_OUTPUT)

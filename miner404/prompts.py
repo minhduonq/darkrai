@@ -308,6 +308,34 @@ def rewrite_template(kind: str, keep_dark: bool) -> str:
     return text.replace(_GRID_ITEM, _GRID_ITEM_DARK, 1) if keep_dark else text
 
 
+# StagePlan.flat_on_edge (2026-12-01): the seat holder's pose rule above plus the flat-lying bullet of team-4c4841/proj-ed9baf
+# (the organisers' 2026-11-20 notice: a flat model is turned to face the camera). A flat object lying down in the photo is
+# stood up on a long edge with its broad face toward +Z, written by the model inside its own module; no pipeline code turns
+# the finished object. On the earlier code base this pose text scored +0.67 (9-1-2) against its canonical pose on 12 prompts.
+_FLAT_EXCEPTION = ("""Y is up and the object keeps its real orientation: it stands on its base as it does in reality. Turn it about the Y
+axis so the side the photo shows faces +Z, with the same left-right direction. Keep a lean or diagonal only when the
+object itself lies, leans or runs diagonally in the photo; never tilt or rotate the whole object to copy the photo's
+camera angle, because the judge's cameras are fixed.""", """Y is up and the object keeps its real orientation: it stands on its base as it does in reality (the one exception is a
+flat object lying down, below). Turn it about the Y axis so the side the photo shows faces +Z, with the same left-right
+direction. Keep a lean or diagonal only when the object itself lies, leans or runs diagonally in the photo; never tilt or
+rotate the whole object to copy the photo's camera angle, because the judge's cameras are fixed.""")
+_FLAT_FACE_ON = "- A thin flat object shown face-on (plate, tray, clock, sign, coin, book cover) turns that face toward +Z.\n"
+_FLAT_LYING = """- A flat object lying down in the photo (its thickness under a quarter of its width and of its length: keyboard,
+  mattress, tray, mat, pad, board, card, book, panel, tablet) is always stood up on one long edge: one 90-degree turn
+  about X so its broad top face points to +Z and the cameras see that face, not a thin edge. Do this even though it
+  lies flat in reality. Objects that are not flat stay as they are.
+"""
+
+
+def flat_on_edge(text: str) -> str:
+    assert text.count(_FLAT_EXCEPTION[0]) == 1 and text.count(_FLAT_FACE_ON) == 1
+    return text.replace(_FLAT_EXCEPTION[0], _FLAT_EXCEPTION[1]).replace(_FLAT_FACE_ON, _FLAT_FACE_ON + _FLAT_LYING)
+
+
 def patch_instructions(instructions: str) -> str:
     return instructions.replace(_RETURN_ONLY, _EDIT_STEP, 1)
+
+
+GENERATE_CHAIN_FLAT = flat_on_edge(GENERATE_CHAIN)
+assert patch_instructions(GENERATE_CHAIN_FLAT) == flat_on_edge(GENERATE_CHAIN_PATCH)
 
