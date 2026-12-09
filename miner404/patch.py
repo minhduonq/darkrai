@@ -40,12 +40,17 @@ def _replace_once(code: str, search: str, replace: str) -> tuple[str | None, str
     return "\n".join(lines[:i] + new + lines[i + len(want):]), ""
 
 
-def apply(code: str, reply: str, extract_full) -> PatchResult:
+_TRAILING_SEPARATOR = re.compile(r"(^|\n)={5,9}[ \t]*\n?\Z")
+
+
+def apply(code: str, reply: str, extract_full, trim_separator: bool = False) -> PatchResult:
     found = blocks(reply)
     if not found:
         full = extract_full(reply)
         return PatchResult(code=full, full=full is not None, skipped=[] if full else ["no blocks and no module"])
     out, result = code, PatchResult(code=None)
+    if trim_separator:  # a second ======= line closing the replacement is a malformed block, not code
+        found = [(search, _TRAILING_SEPARATOR.sub(r"\1", replace)) for search, replace in found]
     for search, replace in found:
         new, why = _replace_once(out, search, replace)
         if new is None:

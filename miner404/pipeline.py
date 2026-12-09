@@ -4,6 +4,7 @@ import difflib
 import hashlib
 import io
 import json
+import math
 import random
 import re
 import time
@@ -21,7 +22,7 @@ from witness_client import ExchangePending, RenderOptions, RenderRejected, Rende
 
 from . import patch, prompts
 from .powfix import fix_unary_pow
-from .budget import CREDIT_LIMIT, PRICING, SAFETY, Budget, worst_case
+from .budget import CREDIT_LIMIT, PRICING, RESERVE_OUTPUT, SAFETY, Budget, worst_case
 from .fallback import fallback_module
 from .images import data_url, object_closeup, png_data_url, to_jpeg, view_sheet, zoomed_views
 
@@ -220,6 +221,11 @@ export default function generate(THREE) {
 }
 """
 _FIT = "  const box = new THREE.Box3().setFromObject(root);\n"
+# A low object (its height under half its width or depth) leans 15 degrees toward the cameras; the lean is set before the
+# fit, so the fitted box includes it.
+_TILT = """  const __low = new THREE.Box3().setFromObject(root, true).getSize(new THREE.Vector3());
+  if (__low.y < 0.5 * Math.max(__low.x, __low.z)) root.rotation.x = 15 * Math.PI / 180;
+"""
 
 
 _EXPORT_LINE = "export default function generate(THREE) {\n"
@@ -285,8 +291,32 @@ _BAKE_RESET = "    node.scale.set(1, 1, 1);\n  });\n  root.updateMatrixWorld(tru
 _BAKE_RESET_FIXED = "    node.scale.set(1, 1, 1);\n    node.updateMatrix();\n  });\n  root.updateMatrixWorld(true);\n}\n"
 
 
+# Output rules (404, 18-20.11): one uniform scale. The model sometimes scales its whole object (or the one group that
+# holds it) by different amounts per axis; such a module is rejected like any invalid module, so it is repaired or
+# dropped and never submitted. Parts may keep their own proportions.
+_UNIFORM_FUNCTION = """
+function __uniform404(object) {
+  const uneven = function (s) {
+    const a = Math.abs(s.x), b = Math.abs(s.y), c = Math.abs(s.z);
+    return Math.max(a, b, c) > 1.01 * Math.min(a, b, c);
+  };
+  let node = object;
+  let bad = uneven(node.scale);
+  while (!bad && node.children && node.children.length === 1 && node.children[0].isGroup) {
+    node = node.children[0];
+    bad = uneven(node.scale);
+  }
+  if (bad) throw new Error("The whole object is scaled by different amounts per axis. Do not scale the returned object or a group that holds the whole object non-uniformly; build every part at its real proportions instead.");
+  return object;
+}
+"""
+WRAPPER = WRAPPER.replace("root.add(__asset404(THREE));", "root.add(__uniform404(__asset404(THREE)));", 1).replace(
+    _EXPORT_LINE, _UNIFORM_FUNCTION + "\n" + _EXPORT_LINE, 1)
+
+
+
 def chain_wrapper(fill: float, outline_fit: bool = False) -> str:
-    wrapper = WRAPPER.replace("0.95 / extent", f"{fill} / extent", 1)
+    wrapper = WRAPPER.replace(_FIT, _TILT + _FIT, 1).replace("0.95 / extent", f"{fill} / extent", 1)
     if outline_fit:
         bake = _OUTLINE_FUNCTION.replace(_BAKE_RESET, _BAKE_RESET_FIXED, 1)
         wrapper = wrapper.replace(_FIT, "  __bake404(THREE, root);\n" + _FIT, 1).replace(_EXPORT_LINE, bake + "\n" + _EXPORT_LINE, 1)
@@ -365,10 +395,28 @@ class Renderer(Protocol):
     def render(self, source: str, options: RenderOptions) -> bytes: ...
 
 
+def grid_of(tiles: list[bytes], options: RenderOptions) -> bytes:
+    """Single-view renders laid out as the renderer lays out a multi-view request: ceil(sqrt(n)) columns, row by row,
+    views at (col * (size + gap), row * (size + gap)) on a black canvas."""
+    count = len(tiles)
+    cols = math.ceil(math.sqrt(count))
+    rows = math.ceil(count / cols)
+    size, gap = options.img_size, options.gap
+    sheet = Image.new("RGBA", (cols * size + (cols - 1) * gap, rows * size + (rows - 1) * gap), (0, 0, 0, 255))
+    for index, tile in enumerate(tiles):
+        image = Image.open(io.BytesIO(tile)).convert("RGBA")
+        sheet.paste(image, ((index % cols) * (size + gap), (index // cols) * (size + gap)))
+    buffer = io.BytesIO()
+    sheet.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
 class PatientRenderer:
     def __init__(self, renderer: Renderer) -> None:
         self._renderer = renderer
-        self.gateway_codes: tuple[int, ...] = (500,)
+        # 500 is the renderer's own answer to a module that misses its deadline; behind the Pod the same miss arrives
+        # as 502 or 504. All three count as a render timeout, so a too-heavy module is dropped and the prompt goes on.
+        self.gateway_codes: tuple[int, ...] = (500, 502, 504)
         self.cap = 0
         self.room = 0
         self.rendered: set[str] = set()
@@ -394,9 +442,21 @@ class PatientRenderer:
         if key not in self.rendered and self.over(max(room, self.room)):
             self.refused += 1
             raise _render_capped()
-        image = self._patient(source, options)
+        image = self._tiled(source, options)
         self.rendered.add(key)
         return image
+
+    def _tiled(self, source: str, options: RenderOptions) -> bytes:
+        try:
+            return self._patient(source, options)
+        except RenderRejected as rejection:
+            if len(options.thetas) < 2 or "RENDER_TIMEOUT:" not in rejection.detail_json:
+                raise
+        # A heavy module can miss the deadline of a multi-view preview and still render each view in time: the same views,
+        # one request each (a single view that also misses its deadline is the rejection), laid out as the renderer does.
+        tiles = [self._patient(source, replace(options, thetas=(theta,), phis=(phi,)))
+                 for theta, phi in zip(options.thetas, options.phis, strict=True)]
+        return grid_of(tiles, options)
 
     def _patient(self, source: str, options: RenderOptions) -> bytes:
         waits = iter(RENDER_WAITS)
@@ -419,8 +479,6 @@ class PatientRenderer:
                     time.sleep(busy)
                     busy = min(busy * 2, 10)
                     continue
-                if getattr(response, "status_code", None) == 429:
-                    raise
                 wait = next(waits, None)
                 if wait is None:
                     raise
@@ -480,6 +538,7 @@ class Step:
     patch: bool = False
     info: tuple[str, ...] = ()
     nudge: str = ""  # appended to the rewrite request (metal / colour steps)
+    gate_views: int = 2  # how many of the two side-front comparisons the step gate asks for
 
 
 @dataclass(frozen=True)
@@ -493,7 +552,23 @@ class StagePlan:
     merge_others: int = 2
     merge_rounds: int = 1
     render_cap: int = 0
-    flat_on_edge: bool = False  # prompts.GENERATE_CHAIN_FLAT: a flat object lying down is stood on a long edge facing +Z
+    fit_keep: int = 0  # fit_rest never lowers the effort of the first fit_keep steps (0 = it may lower any step)
+    # (planned model, model sent) pairs: the request names the second model, while the budget, reservations and round
+    # planner keep pricing the first (use only for a model with the same price per token). Empty sends every model as is.
+    send_as: tuple[tuple[str, str], ...] = ()
+    # A patch reply whose replacement ends in a second ======= line (seen from gpt-6.2-sol) has that line dropped instead
+    # of copied into the code.
+    patch_trim_separator: bool = False
+    # Output caps (max_output_tokens) of the patch rewrites and of the gate asks; 0 keeps the default (patch: the effort's
+    # cap, gate: GATE_MAX_OUTPUT). Neither has a RESERVE_OUTPUT entry, so each such call reserves its full cap and its real
+    # cost can never pass its reservation.
+    patch_cap: int = 0
+    gate_cap: int = 0
+    safety: float | None = None  # share of the credit limit kept back (None: budget.SAFETY)
+    # A patch rewrite whose reservation no longer fits is sent with the largest output cap that still leaves room for one
+    # gate ask (it reserves its full cap), if that cap is at least this many tokens; 0 = such a step is skipped. A reply
+    # cut at the lower cap is no candidate and the parent stays, as if the step had been skipped.
+    patch_fit_floor: int = 0
 
 
 @dataclass
@@ -652,7 +727,7 @@ class Pipeline:
         chars = len(module.raw) * (1 + (MODULE_GROWTH - 1) * len(rest) / 9)
         size = chars / MODULE_CHARS_PER_TOKEN
         ratio = min(1.0, max(PATCH_FLOOR, sum(self.patch_ratios) / len(self.patch_ratios))) if self.patch_ratios else PATCH_PRIOR
-        usable = CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve
+        usable = CREDIT_LIMIT * (1 - self.budget.safety) - self.end_reserve
         text = int(len(self.instructions) + chars + len(prompts.REWRITE_PATCH) + 400)
         judge = worst_case(SOL, 4000, 9, SELECT_MAX_OUTPUT)
 
@@ -679,8 +754,9 @@ class Pipeline:
                 spent += 2 * SELECT_CALL_CREDITS
             return True
 
-        xhigh = [i for i in range(len(rest) - 1, -1, -1) if rest[i].rewrites and rest[i].rewrites[0] == (SOL, "xhigh")]
-        astra = [i for i in range(len(rest) - 1, -1, -1) if rest[i].rewrites and rest[i].rewrites[0][0] == ASTRA]
+        first = max(0, self.plan.fit_keep - index)  # rest[i] is step index + i; the kept steps are never lowered
+        xhigh = [i for i in range(len(rest) - 1, first - 1, -1) if rest[i].rewrites and rest[i].rewrites[0] == (SOL, "xhigh")]
+        astra = [i for i in range(len(rest) - 1, first - 1, -1) if rest[i].rewrites and rest[i].rewrites[0][0] == ASTRA]
         lowered = len(xhigh) // 2
         moves = ([("high", i) for i in xhigh[:lowered]]
                  + [("xhigh", i) for i in astra] + [("high", i) for i in xhigh[lowered:]])
@@ -709,17 +785,19 @@ class Pipeline:
                 continue
         return found
 
-    def judge_pick(self, pool: ThreadPoolExecutor, parent: Candidate, child: Candidate, request_id: int, index: int = 0) -> bool:
+    def judge_pick(self, pool: ThreadPoolExecutor, parent: Candidate, child: Candidate, request_id: int, index: int = 0,
+                   views: int = 2) -> bool:
         if len(parent.shots) < 2 or len(child.shots) < 2:
             return False
         image = lambda b: {"type": "input_image", "image_url": data_url(b), "detail": "high"}
         asks = ((parent.shots[0], child.shots[0], "slightly left of the front", True),
-                (child.shots[1], parent.shots[1], "slightly right of the front", False))
+                (child.shots[1], parent.shots[1], "slightly right of the front", False))[:views]
         calls = [Call(request_id + offset, SOL, prompts.JUDGE_SYSTEM, [
             {"type": "input_text", "text": "Reference image (target object):"}, self.target,
             {"type": "input_text", "text": "3D model 1:"}, image(first),
             {"type": "input_text", "text": "3D model 2:"}, image(second),
-            {"type": "input_text", "text": prompts.JUDGE_USER.format(angle_desc=angle)}], GATE_EFFORT, GATE_MAX_OUTPUT,
+            {"type": "input_text", "text": prompts.JUDGE_USER.format(angle_desc=angle)}], GATE_EFFORT,
+            self.plan.gate_cap or GATE_MAX_OUTPUT,
             text=prompts.judge_schema()) for offset, (first, second, angle, _) in enumerate(asks)]
         gaps = []
         notes = []
@@ -740,6 +818,24 @@ class Pipeline:
         images = sum(1 for c in call.content if c["type"] == "input_image")
         return self.budget.allows([worst_case(call.model, text_chars, images, call.max_output_tokens)])
 
+    def gate_reserve(self) -> float:
+        """The reservation of one gate ask of judge_pick (the longer angle text)."""
+        text = (len(prompts.JUDGE_SYSTEM) + len("Reference image (target object):") + 2 * len("3D model 1:")
+                + len(prompts.JUDGE_USER.format(angle_desc="slightly right of the front")))
+        return worst_case(SOL, text, 3, self.plan.gate_cap or GATE_MAX_OUTPUT)
+
+    def fit_cap(self, call: Call, floor: int, keep: float) -> None:
+        """Lowers the call's output cap to the largest one whose full reservation fits the credits left with keep credits to
+        spare, if that is at least floor tokens; else leaves the call as is (the budget then refuses it)."""
+        text_chars = len(call.instructions) + sum(len(c.get("text", "")) for c in call.content)
+        images = sum(1 for c in call.content if c["type"] == "input_image")
+        left = self.budget.left() - keep - worst_case(call.model, text_chars, images, 0)
+        cap = min(call.max_output_tokens, int(left / PRICING["models"][call.model]["output_credits_per_token"]) - 1)
+        while cap >= floor and (call.model, cap) in RESERVE_OUTPUT:  # a listed cap would reserve less than itself
+            cap -= 1
+        if cap >= floor:
+            call.max_output_tokens = cap
+
     def run_stage(self, pool: ThreadPoolExecutor, calls: list[Call]) -> list[Response | None]:
         admitted: list[Call | None] = []
         for call in calls:
@@ -753,7 +849,7 @@ class Pipeline:
     def _dispatch(self, call: Call) -> Response | None:
         usage = None
         params: dict[str, Any] = {
-            "model": call.model,
+            "model": dict(self.plan.send_as).get(call.model, call.model),
             "store": False,
             "service_tier": "default",
             "reasoning": {"effort": call.effort},
@@ -770,6 +866,8 @@ class Pipeline:
                 raise CallFailed(f"call {call.request_id}: reply without usage")
             return result if result.status == "completed" else None
         except APIConnectionError as error:
+            if getattr(error.__cause__, "code", None) == "capture_failed":
+                return None  # a recorded failed capture fails the same way on every replay: the call is lost, the prompt goes on
             raise
         except APIError as error:
             raise CallFailed(f"call {call.request_id}: {error}") from error
@@ -814,6 +912,8 @@ class Pipeline:
         ])
         if patch_edit:
             call.instructions = prompts.patch_instructions(self.instructions)
+            if self.plan.patch_cap:
+                call.max_output_tokens = self.plan.patch_cap
         return call
 
     def render_module(self, name: str, source: str, raw: str = "") -> Candidate | tuple[str, str]:
@@ -833,7 +933,7 @@ class Pipeline:
         rejected: list[tuple[int, str, str]] = []
         for index, reply in enumerate(self.run_stage(pool, calls)):
             if reply is not None and bases is not None and index in bases:
-                applied = patch.apply(bases[index], reply.output_text, extract_source)
+                applied = patch.apply(bases[index], reply.output_text, extract_source, self.plan.patch_trim_separator)
                 raw = applied.code if applied.code is not None and _EXPORT.search(applied.code) else None
                 if raw is not None:
                     self.patch_ratios.append(1.0 if applied.full else _visible_tokens(reply) / max(1.0, len(bases[index]) / MODULE_CHARS_PER_TOKEN))
@@ -937,10 +1037,10 @@ class Pipeline:
 
     def run_stages(self, plan: StagePlan) -> str:
         self.plan = plan
-        self.instructions = prompts.GENERATE_CHAIN_FLAT if plan.flat_on_edge else prompts.GENERATE_CHAIN
         self.renderer.cap = plan.render_cap
         self.wrapper = chain_wrapper(plan.fill)
         self.end_reserve = 2 * worst_case(SOL, 4000, 11, SELECT_MAX_OUTPUT)
+        self.budget.safety = SAFETY if plan.safety is None else plan.safety
         closeup = object_closeup(self.image)
         if closeup is not None:
             self.closeup = [{"type": "input_image", "image_url": data_url(closeup), "detail": "high"}]
@@ -951,8 +1051,8 @@ class Pipeline:
             names = [f"d{i}" for i in range(len(calls))]
             survivors = [c for c in self.modules(pool, calls, names) if c is not None]
             if not survivors:
-                calls = [self.module_call(REDRAFT_ID + i, SOL, "high", [], draft.start)
-                         for i, draft in enumerate(plan.drafts[:3])]
+                calls = [self.module_call(REDRAFT_ID + i, SOL, "high", [], start)
+                         for i, start in enumerate(("plain", "proportions", "plain"))]
                 survivors = [c for c in self.modules(pool, calls, [f"e{i}" for i in range(len(calls))]) if c is not None]
             if not survivors:
                 return fallback_module(self.image)
@@ -1042,6 +1142,8 @@ class Pipeline:
                 call = self.rewrite_call(request_id, model, effort, parent, focus, extra, step.patch)
                 if step.fallback and not self.fits(call):
                     call = self.rewrite_call(request_id, *step.fallback, parent, focus, extra, step.patch)
+                if step.patch and self.plan.patch_fit_floor and not self.fits(call):
+                    self.fit_cap(call, self.plan.patch_fit_floor, self.gate_reserve())
                 if step.patch:
                     bases[len(calls)] = parent.raw
                 calls.append(call)
@@ -1054,7 +1156,7 @@ class Pipeline:
         kept = list(survivors)
         for owner, child in zip(owners, children, strict=True):
             if child is not None:
-                if self.judge_pick(pool, survivors[owner], child, select_id + 2 * owner, index):
+                if self.judge_pick(pool, survivors[owner], child, select_id + 2 * owner, index, step.gate_views):
                     kept[owner] = child
                 self.history.append((index, child.notes, kept[owner] is child))
                 self.changes.append((index, code_changes(survivors[owner].raw, child.raw), kept[owner] is child))
