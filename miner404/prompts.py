@@ -35,7 +35,12 @@ object itself lies, leans or runs diagonally in the photo; never tilt or rotate 
 camera angle, because the judge's cameras are fixed.
 - A long object shown from the side (car, boat, train, shoe, knife, animal in profile) runs along X, not toward the
   camera.
+- A long thin object that lies diagonally across the photo (pen, knife, tool, tube, rod, stem, spoon, strap) keeps that
+  diagonal: turn it about Z so its long axis rises or falls across the X-Y plane at the angle the photo shows, instead
+  of laying it level along X. This is the only turn about Z; everything else stays upright.
 - A thin flat object shown face-on (plate, tray, clock, sign, coin, book cover) turns that face toward +Z.
+- An object whose height is under half its width or depth is tilted 15 degrees toward the cameras automatically. Do
+  not add or correct that tilt.
 - Scale only uniformly: set each part's proportions in its own geometry, never with a non-uniform scale on the whole
   object or on a group that holds the whole object."""
 
@@ -308,34 +313,17 @@ def rewrite_template(kind: str, keep_dark: bool) -> str:
     return text.replace(_GRID_ITEM, _GRID_ITEM_DARK, 1) if keep_dark else text
 
 
-# StagePlan.flat_on_edge (2026-12-01): the seat holder's pose rule above plus the flat-lying bullet of team-4c4841/proj-ed9baf
-# (the organisers' 2026-11-20 notice: a flat model is turned to face the camera). A flat object lying down in the photo is
-# stood up on a long edge with its broad face toward +Z, written by the model inside its own module; no pipeline code turns
-# the finished object. On the earlier code base this pose text scored +0.67 (9-1-2) against its canonical pose on 12 prompts.
-_FLAT_EXCEPTION = ("""Y is up and the object keeps its real orientation: it stands on its base as it does in reality. Turn it about the Y
-axis so the side the photo shows faces +Z, with the same left-right direction. Keep a lean or diagonal only when the
-object itself lies, leans or runs diagonally in the photo; never tilt or rotate the whole object to copy the photo's
-camera angle, because the judge's cameras are fixed.""", """Y is up and the object keeps its real orientation: it stands on its base as it does in reality (the one exception is a
-flat object lying down, below). Turn it about the Y axis so the side the photo shows faces +Z, with the same left-right
-direction. Keep a lean or diagonal only when the object itself lies, leans or runs diagonally in the photo; never tilt or
-rotate the whole object to copy the photo's camera angle, because the judge's cameras are fixed.""")
-_FLAT_FACE_ON = "- A thin flat object shown face-on (plate, tray, clock, sign, coin, book cover) turns that face toward +Z.\n"
-_FLAT_LYING = """- A flat object lying down in the photo (its thickness under a quarter of its width and of its length: keyboard,
-  mattress, tray, mat, pad, board, card, book, panel, tablet) is always stood up on one long edge: one 90-degree turn
-  about X so its broad top face points to +Z and the cameras see that face, not a thin edge. Do this even though it
-  lies flat in reality. Objects that are not flat stay as they are.
-"""
-
-
-def flat_on_edge(text: str) -> str:
-    assert text.count(_FLAT_EXCEPTION[0]) == 1 and text.count(_FLAT_FACE_ON) == 1
-    return text.replace(_FLAT_EXCEPTION[0], _FLAT_EXCEPTION[1]).replace(_FLAT_FACE_ON, _FLAT_FACE_ON + _FLAT_LYING)
-
-
 def patch_instructions(instructions: str) -> str:
     return instructions.replace(_RETURN_ONLY, _EDIT_STEP, 1)
 
 
-GENERATE_CHAIN_FLAT = flat_on_edge(GENERATE_CHAIN)
-assert patch_instructions(GENERATE_CHAIN_FLAT) == flat_on_edge(GENERATE_CHAIN_PATCH)
-
+PLAYBOOK = (
+    "\n\nHow this judge scores, measured on renders like these. Use it to choose what to fix now:\n"
+    "- Biggest gain: put each key part where the photo has it and at the photo's angle. A part shifted by 3% of the "
+    "object's size or tilted 10 degrees is already a clear loss, so move and turn parts boldly until they line up with "
+    "the photo.\n"
+    "- Next: give a key part its photo size when it is plainly off. 15% is visible, and too big is worse than too small.\n"
+    "- Losses to avoid: a part the photo does not show (worse than leaving one out), deleting a part the photo has, a "
+    "simplified pattern or print, a shifted hue, a washed-out color, a changed lightness, more shine or metal than the "
+    "photo.\n"
+    "- No effect: stretching the whole object by 5-10%, and parts under about 2% of its size.")

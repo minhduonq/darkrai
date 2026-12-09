@@ -1,18 +1,11 @@
 from dataclasses import replace
 
 from .pipeline import Draft, StagePlan, Step
+from .prompts import PLAYBOOK
 
-# The round-7 winner as submitted (team-e4452c/proj-6060c4 @a64d02af, +0.234 against the defender on 128 prompts; the
-# code base since 2026-12-01): six Sol high drafts, 13 gated steps X A X X A M A X X X X Xp Xp with the round planner
-# (fit_rest) before every step from the second. In its official run only 0.76 of the 3 Astra steps per prompt stayed on Astra.
-LEADER_PLAN = StagePlan(
+_CHAIN = StagePlan(
     drafts=(
         Draft(start='plain', model='gpt-6.1-sol', effort='high'),
-        Draft(start='proportions', model='gpt-6.1-sol', effort='high'),
-        Draft(start='plain', model='gpt-6.1-sol', effort='high'),
-        Draft(start='proportions', model='gpt-6.1-sol', effort='high'),
-        Draft(start='plain', model='gpt-6.1-sol', effort='high'),
-        Draft(start='proportions', model='gpt-6.1-sol', effort='high'),
     ),
     steps=(
         Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), focus=('materials', 'shape'), fallback=('gpt-6.1-sol', 'high'), info=('gate',)),
@@ -28,6 +21,10 @@ LEADER_PLAN = StagePlan(
         Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), info=('gate',), nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
         Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), patch=True, info=('gate',), nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
         Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), patch=True, info=('gate',), nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
+        Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), patch=True, info=('gate',), gate_views=1, nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
+        Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), patch=True, info=('gate',), gate_views=1, nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
+        Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), patch=True, info=('gate',), gate_views=1, nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
+        Step(rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high'), patch=True, info=('gate',), gate_views=1, nudge=' Before anything else, compare the reference photo with the current model for small visible details that the model leaves out or simplifies, and add or sharpen the most visible of them, keeping the overall shape, proportions, pose and colours as they are.'),
     ),
     draft_keep=1,
     fill=0.999,
@@ -35,26 +32,38 @@ LEADER_PLAN = StagePlan(
     keep_dark=True,
 )
 
+# The third and the fifth rewrite also get the viewer's order of importance (prompts.PLAYBOOK).
+# HOLDER_PLAN is the round-9 winner team-59d586/proj-6d46ba @8bd330b1 as submitted (its ACTIVE_PLAN).
+HOLDER_PLAN = replace(_CHAIN, steps=tuple(replace(step, nudge=step.nudge + PLAYBOOK) if index in (2, 4) else step
+                                          for index, step in enumerate(_CHAIN.steps)))
 
-def _all_sol(plan: StagePlan, drafts: bool = True) -> StagePlan:
-    """The plan without Astra: every Astra step becomes a Sol xhigh step that falls back to Sol high, and with `drafts` the
-    drafts run at Sol xhigh instead of Sol high. The round planner still lowers xhigh steps to high when the rest does not fit."""
-    astra = [i for i, step in enumerate(plan.steps) if step.rewrites[0][0] == "gpt-6-astra"]
-    assert len(astra) == 3, astra
-    steps = tuple(replace(step, rewrites=(("gpt-6.1-sol", "xhigh"),), fallback=("gpt-6.1-sol", "high")) if i in astra else step
-                  for i, step in enumerate(plan.steps))
-    return replace(plan, steps=steps,
-                   drafts=tuple(replace(draft, effort="xhigh") for draft in plan.drafts) if drafts else plan.drafts)
+# Local experiment: steps 8-11 send SEARCH/REPLACE patches instead of full rewrites (same model, effort, nudge and two-view
+# gate), and two more patch steps like step 17 (one-view gate) use the credits this saves. Request ids of the extra steps:
+# 1800/1900, gates 9180/9190.
+PATCH8_PLAN = replace(HOLDER_PLAN, steps=tuple(replace(step, patch=True) if index in (7, 8, 9, 10) else step
+                                               for index, step in enumerate(HOLDER_PLAN.steps)) + (HOLDER_PLAN.steps[16],) * 2)
 
+# Round 10 ($3 per prompt; pricing.json credits_per_prompt 3,000,000): no Astra and no Sol max. Steps 1-5 are full Sol xhigh
+# rewrites that fit_rest never lowers (fit_keep=5); steps 6-17 send SEARCH/REPLACE patches at Sol high. Focus, nudges
+# (PLAYBOOK on steps 3 and 5), gates (one view on steps 14-17) and request ids are HOLDER_PLAN's.
+BUDGET3_PLAN = replace(HOLDER_PLAN, fit_keep=5, steps=tuple(
+    replace(step, rewrites=(('gpt-6.1-sol', 'xhigh'),), fallback=('gpt-6.1-sol', 'high')) if index < 5
+    else replace(step, rewrites=(('gpt-6.1-sol', 'high'),), fallback=None, patch=True)
+    for index, step in enumerate(HOLDER_PLAN.steps)))
 
-# LEADER_PLAN on Sol only (2026-12-01), our earlier code's all-Sol change moved onto this code base: six Sol xhigh drafts and
-# the three Astra steps on Sol xhigh (X X X X X M X X X X X Xp Xp). On the earlier base the same change scored +0.30 on 20
-# prompts (10 wins, 4 losses, 6 draws) against the Astra plan with Sol high drafts. ACTIVE_PLAN; not judged on this base.
-ALL_SOL_PLAN = _all_sol(LEADER_PLAN)
-# The steps on Sol only but the drafts left at Sol high: to tell the two halves of ALL_SOL_PLAN apart.
-SOL_STEPS_PLAN = _all_sol(LEADER_PLAN, drafts=False)
-# ALL_SOL_PLAN with the flat-lying bullet (2026-12-01, user request): the photo-pose text of our earlier code base, which
-# scored +0.67 (9-1-2) against its canonical pose on 12 prompts; the rest of that text is already this base's pose rule.
-# ACTIVE_PLAN; not judged on this base.
-FLAT_EDGE_PLAN = replace(ALL_SOL_PLAN, flat_on_edge=True)
-ACTIVE_PLAN = FLAT_EDGE_PLAN
+# BUDGET3_PLAN with every gpt-6.1-sol call sent to gpt-6.2-sol (same price per token; the budget still prices 6.1-sol),
+# and the stray second ======= line that gpt-6.2-sol writes in some patch blocks dropped.
+BUDGET3_SOL62_PLAN = replace(BUDGET3_PLAN, send_as=(('gpt-6.1-sol', 'gpt-6.2-sol'),), patch_trim_separator=True)
+
+# Tighter reservations: patch rewrites capped at 16384 output tokens and gate asks at 4096 (each reserves exactly its cap;
+# the largest seen were about 12k and 1.4k), so only calls that keep a reservation below their cap (draft, steps 1-5,
+# repairs, stretch guard: at most 88k over) can pass it, and 3.5% of the limit (105k) is kept back instead of 6%.
+BUDGET3_TIGHT_PLAN = replace(BUDGET3_PLAN, patch_cap=16384, gate_cap=4096, safety=0.035)
+BUDGET3_SOL62_TIGHT_PLAN = replace(BUDGET3_SOL62_PLAN, patch_cap=16384, gate_cap=4096, safety=0.035)
+
+# The tight plans, and a patch step that no longer fits at 16384 is sent with the largest cap that does, down to 8192 (a
+# reply cut there is no candidate: the parent stays, as when the step is skipped).
+BUDGET3_FIT_PLAN = replace(BUDGET3_TIGHT_PLAN, patch_fit_floor=8192)
+BUDGET3_SOL62_FIT_PLAN = replace(BUDGET3_SOL62_TIGHT_PLAN, patch_fit_floor=8192)
+
+ACTIVE_PLAN = BUDGET3_SOL62_TIGHT_PLAN
