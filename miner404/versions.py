@@ -66,4 +66,16 @@ BUDGET3_SOL62_TIGHT_PLAN = replace(BUDGET3_SOL62_PLAN, patch_cap=16384, gate_cap
 BUDGET3_FIT_PLAN = replace(BUDGET3_TIGHT_PLAN, patch_fit_floor=8192)
 BUDGET3_SOL62_FIT_PLAN = replace(BUDGET3_SOL62_TIGHT_PLAN, patch_fit_floor=8192)
 
-ACTIVE_PLAN = BUDGET3_SOL62_TIGHT_PLAN
+# The tight 6.2 plan with three changes on failure paths only (a run with no rejected render and no failed capture sends
+# the same requests): codefix mends a rejected module's garbled numbers and self-declared forbidden names before any
+# repair call, a module rejected only for its vertex count is repaired with SEARCH/REPLACE edits at Sol high instead of a
+# complete rewrite, and a call the witness records as a failed capture is lost instead of stopping the prompt.
+BUDGET3_SOL62_MEND_PLAN = replace(BUDGET3_SOL62_TIGHT_PLAN, code_fix=True, vertex_repair=True, lose_wall=True)
+
+# MEND with the round-10 seat holder's tilt and texts (team-15cd7f/proj-2d3e65 @6d73303b): no fixed 15-degree tilt, the
+# photo-elevation pitch of the shipped module (tilt.py), its generator and slant texts and its PLAYBOOK handling. The
+# step plan stays ours (1 draft, 5 full Sol xhigh steps, 12 Sol high patch steps), so a duel with the holder measures
+# the step plan.
+BUDGET3_SOL62_MEND_PITCH_PLAN = replace(BUDGET3_SOL62_MEND_PLAN, photo_pitch=True, holder_texts=True)
+
+ACTIVE_PLAN = BUDGET3_SOL62_MEND_PITCH_PLAN
