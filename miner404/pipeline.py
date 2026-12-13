@@ -20,7 +20,9 @@ from openai.types.responses import Response, ResponseInputParam
 from openai.types.responses.response_create_params import ResponseCreateParamsBase
 from witness_client import ExchangePending, RenderOptions, RenderRejected, RenderUnavailable, WitnessError
 
-from . import patch, prompts
+from . import codefix, patch, prompts
+from . import tilt as photo_tilt
+from .photo import slanted_long_object
 from .powfix import fix_unary_pow
 from .budget import CREDIT_LIMIT, PRICING, RESERVE_OUTPUT, SAFETY, Budget, worst_case
 from .fallback import fallback_module
@@ -53,6 +55,11 @@ CHECK_ID = 9950
 CRITIQUE_ID = 9400
 JUDGE_DRAW = 0.7
 CHECK_SEVERITY = 5
+WALL = "Recorded witness capture failed"  # the witness's error for a call the provider closed (about 15 minutes)
+VERTEX_LIMIT = 250000  # the validator's vertex cap (VERTEX_LIMIT_EXCEEDED)
+VERTEX_GOAL = 220000  # a vertex repair asks for at most about this many vertices
+VERTEX_EFFORT = "high"
+VERTEX_MAX_OUTPUT = 16384  # no RESERVE_OUTPUT entry: the vertex repair reserves its full cap
 
 FRONT_JUDGE = RenderOptions(thetas=(30, 330, 0, 0), phis=(0, 0, 15, -30), img_size=1024, gap=0, bg_color="ffffff",
                             lighting="neutral")
@@ -315,8 +322,8 @@ WRAPPER = WRAPPER.replace("root.add(__asset404(THREE));", "root.add(__uniform404
 
 
 
-def chain_wrapper(fill: float, outline_fit: bool = False) -> str:
-    wrapper = WRAPPER.replace(_FIT, _TILT + _FIT, 1).replace("0.95 / extent", f"{fill} / extent", 1)
+def chain_wrapper(fill: float, outline_fit: bool = False, low_tilt: bool = True) -> str:
+    wrapper = (WRAPPER.replace(_FIT, _TILT + _FIT, 1) if low_tilt else WRAPPER).replace("0.95 / extent", f"{fill} / extent", 1)
     if outline_fit:
         bake = _OUTLINE_FUNCTION.replace(_BAKE_RESET, _BAKE_RESET_FIXED, 1)
         wrapper = wrapper.replace(_FIT, "  __bake404(THREE, root);\n" + _FIT, 1).replace(_EXPORT_LINE, bake + "\n" + _EXPORT_LINE, 1)
@@ -569,6 +576,24 @@ class StagePlan:
     # gate ask (it reserves its full cap), if that cap is at least this many tokens; 0 = such a step is skipped. A reply
     # cut at the lower cap is no candidate and the parent stays, as if the step had been skipped.
     patch_fit_floor: int = 0
+    # A module the renderer rejects is first mended by codefix.fix (garbled numbers, a forbidden name the module declares
+    # itself; no model call) and rendered once more; a repair call goes out only if that does not pass.
+    code_fix: bool = False
+    # A module rejected only for its vertex count is repaired with SEARCH/REPLACE edits of that module (VERTEX_EFFORT,
+    # patch cap) asking for at most VERTEX_GOAL vertices, instead of a complete rewrite at the call's effort.
+    vertex_repair: bool = False
+    # A call that fails with the witness's recorded capture failure (WALL) is lost and the prompt goes on, as for a
+    # capture_failed connection error; without it the failure stops the prompt (CallFailed).
+    lose_wall: bool = False
+    # No fixed 15-degree tilt of low objects (_TILT) in any preview or in the shipped module; instead the shipped module is
+    # pitched toward the camera by 0, 8, 15 or 22 degrees when the photo shows a low object from above (tilt.pitch, the
+    # round-10 seat holder's photo-elevation pitch, renders only). Source: team-15cd7f/proj-2d3e65 @6d73303b.
+    photo_pitch: bool = False
+    # The round-10 seat holder's module-writing system text (prompts.GENERATE_CHAIN_HOLDER: no diagonal-pose bullet and no
+    # tilt note, its texture-cost sentence and prototype-access rule), its slant text when photo.slanted_long_object holds,
+    # and its PLAYBOOK handling: the guide of the PLAYBOOK steps is dropped unless the photo is slant-routed, where its own
+    # guide (prompts.PLAYBOOK_HOLDER) replaces ours.
+    holder_texts: bool = False
 
 
 @dataclass
@@ -581,6 +606,22 @@ class Call:
     max_output_tokens: int
     text: dict[str, Any] | None = None
     estimate: float = 0.0
+
+
+def vertex_count(detail_json: str) -> int:
+    """The validator's vertex count when the rejection is for that alone (VERTEX_LIMIT_EXCEEDED is its only rule), else 0."""
+    try:
+        detail = json.loads(detail_json)
+        failures = detail.get("failures") or []
+        if not failures or {f.get("rule") for f in failures} != {"VERTEX_LIMIT_EXCEEDED"}:
+            return 0
+        count = (detail.get("metrics") or {}).get("vertices")
+        if not isinstance(count, int):
+            match = re.search(r"(\d+) vertices", str(failures[0].get("detail", "")))
+            count = int(match.group(1)) if match else 0
+    except (ValueError, TypeError, AttributeError):
+        return 0
+    return count if count > VERTEX_LIMIT else 0
 
 
 def extract_source(text: str) -> str | None:
@@ -870,6 +911,8 @@ class Pipeline:
                 return None  # a recorded failed capture fails the same way on every replay: the call is lost, the prompt goes on
             raise
         except APIError as error:
+            if self.plan.lose_wall and WALL in str(error):
+                return None  # recorded as failed, so it fails the same way on every replay: the call is lost
             raise CallFailed(f"call {call.request_id}: {error}") from error
         except ValueError as error:
             if not any(sign in str(error).lower() for sign in CREDENTIAL_SIGNS):
@@ -941,26 +984,55 @@ class Pipeline:
                 raw = extract_source(reply.output_text) if reply is not None else None
             if raw is None:
                 continue
-            outcome = self.render_module(names[index], self.wrap(raw), raw)
+            outcome = self.render_fixed(names[index], raw)
             if isinstance(outcome, Candidate):
                 outcome.notes = reply.output_text.split("```")[0].strip()[:2000]
                 results[index] = outcome
             else:
-                rejected.append((index, raw, outcome[1]))
+                rejected.append((index, *outcome))
         if self.renderer.over(CHAIN_ROOM):
             rejected = []
-        repairs = [
-            self.module_call(calls[index].request_id + REPAIR_OFFSET, SOL, calls[index].effort, [
-                {"type": "input_text", "text": prompts.REPAIR.format(errors=errors, source=raw)}])
-            for index, raw, errors in rejected
-        ]
-        for (index, _, _), reply in zip(rejected, self.run_stage(pool, repairs), strict=True):
-            raw = extract_source(reply.output_text) if reply is not None else None
+        repairs: list[Call] = []
+        vertex_bases: list[str | None] = []
+        for index, raw, errors in rejected:
+            count = vertex_count(errors) if self.plan.vertex_repair else 0
+            if count:
+                call = self.module_call(calls[index].request_id + REPAIR_OFFSET, SOL, VERTEX_EFFORT, [
+                    {"type": "input_text", "text": prompts.VERTEX_REPAIR.format(
+                        count=count, limit=VERTEX_LIMIT, goal=VERTEX_GOAL, cut=math.ceil(100 * (count - VERTEX_GOAL) / count),
+                        source=raw)}])
+                call.instructions = prompts.patch_instructions(self.instructions)
+                call.max_output_tokens = self.plan.patch_cap or VERTEX_MAX_OUTPUT
+            else:
+                call = self.module_call(calls[index].request_id + REPAIR_OFFSET, SOL, calls[index].effort, [
+                    {"type": "input_text", "text": prompts.REPAIR.format(errors=errors, source=raw)}])
+            repairs.append(call)
+            vertex_bases.append(raw if count else None)
+        for (index, _, _), base, reply in zip(rejected, vertex_bases, self.run_stage(pool, repairs), strict=True):
+            if reply is None:
+                continue
+            if base is not None:
+                applied = patch.apply(base, reply.output_text, extract_source, self.plan.patch_trim_separator)
+                raw = applied.code if applied.code is not None and _EXPORT.search(applied.code) else None
+            else:
+                raw = extract_source(reply.output_text)
             if raw is not None:
-                outcome = self.render_module(names[index], self.wrap(raw), raw)
+                outcome = self.render_fixed(names[index], raw)
                 if isinstance(outcome, Candidate):
                     results[index] = outcome
         return results
+
+    def render_fixed(self, name: str, raw: str) -> Candidate | tuple[str, str]:
+        """render_module of a raw module: the candidate, or (raw module, rejection) for the repair. With code_fix a rejected
+        module that codefix mends is rendered once more, and if that is rejected too it goes to the repair mended."""
+        outcome = self.render_module(name, self.wrap(raw), raw)
+        if isinstance(outcome, Candidate):
+            return outcome
+        fixed = codefix.fix(raw) if self.plan.code_fix else raw
+        if fixed == raw:
+            return raw, outcome[1]
+        again = self.render_module(name, self.wrap(fixed), fixed)
+        return again if isinstance(again, Candidate) else (fixed, again[1])
 
     @staticmethod
     def parse_judgement(labels: dict[str, Candidate], replies: list[Response | None]) -> dict[str, Judgement]:
@@ -1036,9 +1108,15 @@ class Pipeline:
 
 
     def run_stages(self, plan: StagePlan) -> str:
+        if plan.holder_texts:
+            slanted = slanted_long_object(self.image)  # numpy and Pillow only, exact; False on any error
+            self.instructions = prompts.GENERATE_CHAIN_HOLDER_SLANT if slanted else prompts.GENERATE_CHAIN_HOLDER
+            guide = prompts.PLAYBOOK_HOLDER if slanted else ""
+            plan = replace(plan, steps=tuple(replace(step, nudge=step.nudge.replace(prompts.PLAYBOOK, guide))
+                                             for step in plan.steps))
         self.plan = plan
         self.renderer.cap = plan.render_cap
-        self.wrapper = chain_wrapper(plan.fill)
+        self.wrapper = chain_wrapper(plan.fill, low_tilt=not plan.photo_pitch)
         self.end_reserve = 2 * worst_case(SOL, 4000, 11, SELECT_MAX_OUTPUT)
         self.budget.safety = SAFETY if plan.safety is None else plan.safety
         closeup = object_closeup(self.image)
@@ -1109,12 +1187,14 @@ class Pipeline:
     def fitted_last(self, winner: Candidate, plan: StagePlan) -> str:
         if not winner.raw:
             return winner.source
-        wrapper = chain_wrapper(plan.fill, True)
+        wrapper = chain_wrapper(plan.fill, True, low_tilt=not plan.photo_pitch)
         source = self.wrap(winner.raw, wrapper)
         try:
-            self.renderer.render(source, FRONT_JUDGE)
+            front = self.renderer.render(source, FRONT_JUDGE)
         except RenderRejected:
             return winner.source
+        if plan.photo_pitch:  # renders only (at most 7, inside OPTIONAL_ROOM); the module as it is unless every check passes
+            return photo_tilt.pitch(self.renderer.render, self.image, source, front, FRONT_JUDGE)
         return source
 
     def drafts_kept(self, pool: ThreadPoolExecutor, drafts: list[Candidate], plan: StagePlan) -> list[Candidate]:

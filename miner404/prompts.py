@@ -132,7 +132,28 @@ Validation errors:
 Rejected module:
 {source}"""
 
-SELECT_CLOSE = """You judge procedural 3D reconstructions as a strict competition judge would.
+VERTEX_REPAIR = """The validator rejected this module for one reason only: it has {count:,} vertices and the limit is {limit:,}.
+Bring it down to about {goal:,} vertices (roughly {cut}% fewer) without changing how it looks:
+- cut the segment counts of the heaviest geometries first (radial, height, width, tubular and curve segments of
+  cylinders, spheres, tori, tubes, lathes and extrusions), but keep curved outlines smooth at close range;
+- remove or simplify parts that are hidden inside others or too small to be seen;
+- keep the shape, size, position, colour and material of every visible part, and all text and markings;
+- do not scale the object or any of its parts.
+
+Reply with a few short bullets naming what you lighten (no code), then edits to the rejected module, not a new module,
+as one or more blocks:
+<<<<<<< SEARCH
+(lines copied exactly from the rejected module)
+=======
+(the lines that replace them)
+>>>>>>> REPLACE
+Copy the SEARCH lines character for character, with their indentation, and take enough of them that they occur only
+once in the module. Blocks are applied one after another.
+
+Rejected module:
+{source}"""
+
+SELECT_CLOSE ="""You judge procedural 3D reconstructions as a strict competition judge would.
 TARGET is the reference image, sometimes followed by a close-up of it. Each candidate has two images:
 FRONT VIEWS: four close-ups (top row: 30 degrees left of front, 30 degrees right of front; bottom row: front from
 slightly below, front from 30 degrees above), on white in bright light, cropped close to the object.
@@ -327,3 +348,35 @@ PLAYBOOK = (
     "simplified pattern or print, a shifted hue, a washed-out color, a changed lightness, more shine or metal than the "
     "photo.\n"
     "- No effect: stretching the whole object by 5-10%, and parts under about 2% of its size.")
+
+
+# The round-10 seat holder's module-writing system text (team-15cd7f/proj-2d3e65 @6d73303b, StagePlan.holder_texts): ours
+# without the diagonal-pose bullet and the 15-degree tilt note (it ships no fixed tilt), with its texture-cost sentence
+# and its prototype-access rule (in its js_rules.md). Byte for byte its GENERATE_CHAIN and GENERATE_CHAIN_SLANT.
+_DIAGONAL = ("- A long thin object that lies diagonally across the photo (pen, knife, tool, tube, rod, stem, spoon, strap) keeps that\n"
+             "  diagonal: turn it about Z so its long axis rises or falls across the X-Y plane at the angle the photo shows, instead\n"
+             "  of laying it level along X. This is the only turn about Z; everything else stays upright.\n")
+_TILT_NOTE = ("- An object whose height is under half its width or depth is tilted 15 degrees toward the cameras automatically. Do\n"
+              "  not add or correct that tilt.\n")
+_TEXTURE_END = "512x512. Geometry with a map needs UVs."
+_TEXTURE_COST = ("512x512. Per-pixel texture loops stay\n"
+                 "  cheap: use at most 256x256 when each pixel does more than a few operations, no Math.exp or Math.pow and no nested\n"
+                 "  blending loops per pixel, and precompute curves and noise into small tables. Geometry with a map needs UVs.")
+_GLOBALS = "\n\n## Allowed globals"
+_PROTOTYPE = ("\n\nNo prototype access: `.constructor`, `.__proto__`, `__defineGetter__`, `__defineSetter__`, `__lookupGetter__` "
+              "and `__lookupSetter__` are rejected as property names (so no `new obj.constructor()`); create every object with "
+              "its own constructor, such as `new THREE.Mesh(geometry, material)`.")
+for _part, _count in ((_DIAGONAL, 1), (_TILT_NOTE, 1), (_TEXTURE_END, 1), (_GLOBALS, 1)):
+    assert GENERATE_CHAIN.count(_part) == _count, _part
+GENERATE_CHAIN_HOLDER = (GENERATE_CHAIN.replace(_DIAGONAL, "", 1).replace(_TILT_NOTE, "", 1)
+                         .replace(_TEXTURE_END, _TEXTURE_COST, 1).replace(_GLOBALS, _PROTOTYPE + _GLOBALS, 1))
+_SLANT_ANCHOR = "- Scale only uniformly:"
+_SLANT = ("- A long thin object that itself runs diagonally across the photo (a utensil, tool, rod, tube or handheld device)\n"
+          "  keeps the slant the photo shows. Build it along X as above, then turn the whole object about the Z axis by the\n"
+          "  angle its long axis makes with the horizontal in the photo, so the end that is higher in the photo is higher in\n"
+          "  the model too, on the same side. Do not slant an object the photo shows level or upright.\n")
+assert GENERATE_CHAIN_HOLDER.count(_SLANT_ANCHOR) == 1
+GENERATE_CHAIN_HOLDER_SLANT = GENERATE_CHAIN_HOLDER.replace(_SLANT_ANCHOR, _SLANT + _SLANT_ANCHOR, 1)
+PLAYBOOK_HOLDER = PLAYBOOK.replace("- No effect: stretching the whole object by 5-10%, and parts under about 2% of its size.",
+                                   "- No effect: parts under about 2% of the object's size.", 1)
+assert PLAYBOOK_HOLDER != PLAYBOOK
