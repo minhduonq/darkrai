@@ -85,6 +85,8 @@ Prohibited Three.js APIs: any loader (`GLTFLoader`, `TextureLoader`, etc.), `Sha
 
 No computed property access on `THREE`: `THREE['Box' + 'Geometry']` is rejected. Only direct access like `THREE.BoxGeometry`.
 
+No prototype access: `.constructor`, `.__proto__`, `__defineGetter__`, `__defineSetter__`, `__lookupGetter__` and `__lookupSetter__` are rejected as property names (so no `new obj.constructor()`); create every object with its own constructor, such as `new THREE.Mesh(geometry, material)`.
+
 ## Allowed globals (top-level code only)
 
 `Math`, `Number`, `String`, `Array`, `Object`, `Symbol`, `JSON`, `Map`, `Set`, `Boolean`, `Error`, `TypeError`, `RangeError`, `Infinity`, `NaN`, `undefined`, `parseInt`, `parseFloat`, `isFinite`, `isNaN`, `BigInt`, `ArrayBuffer`, `DataView`, `Int8Array`, `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`.
